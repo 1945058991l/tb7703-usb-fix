@@ -30,6 +30,35 @@ open(p, 'w').write(s)
 PYEOF
 fi
 
+echo "==> Downgrade drm_panel API for v6.12.1 kernel"
+python3 - "$PANEL_DIR/panel-lenovo-nt35590.c" <<'PYEOF'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+old_alloc = '''\tctx = devm_drm_panel_alloc(dev, struct nt35590, panel,
+\t\t\t\t   &nt35590_panel_funcs,
+\t\t\t\t   DRM_MODE_CONNECTOR_DSI);
+\tif (IS_ERR(ctx))
+\t\treturn PTR_ERR(ctx);'''
+new_alloc = '''\tctx = devm_kzalloc(dev, sizeof(*ctx), GFP_KERNEL);
+\tif (!ctx)
+\t\treturn -ENOMEM;
+\tdrm_panel_init(&ctx->panel, dev, &nt35590_panel_funcs,
+\t\t       DRM_MODE_CONNECTOR_DSI);'''
+if old_alloc not in s:
+    raise SystemExit('PANEL DOWNGRADE FAILED: devm_drm_panel_alloc block not found')
+s = s.replace(old_alloc, new_alloc, 1)
+old_add = '''\tret = devm_drm_panel_add(dev, &ctx->panel);
+\tif (ret)
+\t\treturn ret;'''
+new_add = '''\tdrm_panel_add(&ctx->panel);'''
+if old_add not in s:
+    raise SystemExit('PANEL DOWNGRADE FAILED: devm_drm_panel_add block not found')
+s = s.replace(old_add, new_add, 1)
+open(p, 'w').write(s)
+print('panel API downgraded to drm_panel_init/add (v6.12.1 compatible)')
+PYEOF
+
 echo "==> Apply USB D+ pullup patches"
 python3 "$SRC_DIR/usb_patch.py"
 
