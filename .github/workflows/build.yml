@@ -1,0 +1,72 @@
+name: Build msm8916 boot.img (nt35590 + USB D+ pullup fix)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout kernel source (v6.12.1-msm8916)
+        uses: actions/checkout@v4
+        with:
+          repository: msm8916-mainline/linux
+          ref: v6.12.1-msm8916
+          path: kernel
+
+      - name: Checkout this repo (driver + USB patch + assets)
+        uses: actions/checkout@v4
+        with:
+          path: assets
+
+      - name: Install aarch64 cross compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu bc bison flex libssl-dev python3
+
+      - name: Inject nt35590 driver + USB fixes + prepare config
+        working-directory: kernel
+        run: bash "$GITHUB_WORKSPACE/assets/apply_patch.sh"
+
+      - name: Verify USB patches applied
+        working-directory: kernel
+        run: |
+          echo "=== FORCE_VBUS flag ==="
+          grep -n "FORCE_VBUS_ACTIVE_ALWAYS" drivers/usb/chipidea/ci_hdrc_msm.c
+          echo "=== manual D+ pullup ==="
+          grep -n "VBUSVLDEXT" drivers/phy/qualcomm/phy-qcom-usb-hs.c
+          echo "=== binder config ==="
+          grep "ANDROID_BINDER_IPC=y" .config
+
+      - name: Build kernel (Image.gz)
+        working-directory: kernel
+        run: |
+          export ARCH=arm64
+          export CROSS_COMPILE=aarch64-linux-gnu-
+          make olddefconfig
+          make -j$(nproc) LOCALVERSION= Image.gz
+
+      - name: Verify vermagic clean
+        working-directory: kernel
+        run: |
+          strings arch/arm64/boot/Image | grep -m1 "Linux version" || true
+
+      - name: Repack boot.img
+        run: |
+          KIMG=kernel/arch/arm64/boot/Image.gz
+          ls -l "$KIMG"
+          python3 assets/repack_bootimg.py \
+            "$KIMG" \
+            assets/usb_dtb.bin \
+            assets/ramdisk.gz \
+            boot_usb_fix.img
+          ls -l boot_usb_fix.img
+
+      - name: Upload boot.img
+        uses: actions/upload-artifact@v4
+        with:
+          name: boot_usb_fix
+          path: boot_usb_fix.img
+          if-no-files-found: error
